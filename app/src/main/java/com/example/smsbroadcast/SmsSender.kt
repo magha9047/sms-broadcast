@@ -18,21 +18,21 @@ class SmsSender(private val context: Context) {
         val reason: String? = null
     )
 
+    private val sentResults = mutableMapOf<String, Boolean>()
+
     private val sentReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, intent: Intent?) {
-            val number = intent?.getStringExtra("number") ?: ""
-            val name = intent?.getStringExtra("name") ?: number
+            val number = intent?.getStringExtra("number") ?: return
             val ok = resultCode == android.app.Activity.RESULT_OK
-            onResult?.invoke(Result(number, name, ok, if (ok) null else "خطای ارسال"))
+            synchronized(this) {
+                sentResults[number] = ok
+            }
         }
     }
-
-    private var onResult: ((Result) -> Unit)? = null
 
     fun sendAll(
         numbers: List<Pair<String, String>>, // (number, displayName)
         message: String,
-        delayMs: Long,
         onProgress: (index: Int, total: Int, result: Result) -> Unit,
         onDone: (sentNames: List<String>, failedNames: List<String>) -> Unit
     ) {
@@ -45,15 +45,7 @@ class SmsSender(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         else PendingIntent.FLAG_UPDATE_CURRENT
 
-        val sentNames = mutableListOf<String>()
-        val failedNames = mutableListOf<String>()
-
-        onResult = { result ->
-            synchronized(this) {
-                if (result.success) sentNames.add(result.displayName)
-                else failedNames.add(result.displayName)
-            }
-        }
+        sentResults.clear()
 
         ContextCompat.registerReceiver(
             context, sentReceiver, IntentFilter("SMS_SENT_ACTION"),
@@ -61,14 +53,26 @@ class SmsSender(private val context: Context) {
         )
 
         Thread {
+            val sentNames = mutableListOf<String>()
+            val failedNames = mutableListOf<String>()
+            val usedRequestCodes = mutableSetOf<Int>()
+
             numbers.forEachIndexed { idx, (rawNumber, name) ->
                 val number = ContactsHelper.normalizeNumber(rawNumber)
                 val displayName = if (name.isBlank() || name == "بدون نام") number else name
 
+                // هر شماره یک requestCode یکتا بگیرد تا PendingIntentها تداخل نکنند
+                var reqCode = idx
+                while (usedRequestCodes.contains(reqCode)) reqCode++
+                usedRequestCodes.add(reqCode)
+
                 val intent = Intent("SMS_SENT_ACTION")
                     .putExtra("number", number)
                     .putExtra("name", displayName)
-                val pi = PendingIntent.getBroadcast(context, idx, intent, flag)
+                val pi = PendingIntent.getBroadcast(
+                    context, reqCode, intent,
+                    flag or PendingIntent.FLAG_ONE_SHOT
+                )
 
                 try {
                     val parts = smsManager.divideMessage(message)
@@ -80,15 +84,30 @@ class SmsSender(private val context: Context) {
                     }
                     onProgress(idx + 1, numbers.size, Result(number, displayName, true))
                 } catch (e: Exception) {
-                    synchronized(this) { failedNames.add(displayName) }
+                    synchronized(this) { sentResults[number] = false }
+                    failedNames.add(displayName)
                     onProgress(idx + 1, numbers.size, Result(number, displayName, false, e.message))
                 }
-
-                if (idx < numbers.lastIndex) Thread.sleep(delayMs)
             }
 
-            Thread.sleep(1500)
+            // کمی صبر تا آخرین گزارش‌های سیستم برسند
+            Thread.sleep(2000)
+
+            synchronized(this) {
+                numbers.forEach { (raw, name) ->
+                    val number = ContactsHelper.normalizeNumber(raw)
+                    val displayName = if (name.isBlank() || name == "بدون نام") number else name
+                    val ok = sentResults[number] ?: false
+                    if (ok) {
+                        if (!sentNames.contains(displayName)) sentNames.add(displayName)
+                    } else {
+                        if (!failedNames.contains(displayName)) failedNames.add(displayName)
+                    }
+                }
+            }
+
             try { context.unregisterReceiver(sentReceiver) } catch (_: Exception) {}
+
             onDone(sentNames.toList(), failedNames.toList())
         }.start()
     }
