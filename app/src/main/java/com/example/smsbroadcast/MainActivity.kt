@@ -1,5 +1,7 @@
 package com.example.smsbroadcast
 
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
