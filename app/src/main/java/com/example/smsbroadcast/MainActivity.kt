@@ -63,10 +63,8 @@ fun SmsApp(askPermissions: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // numbers: list of pairs (number, name)
     var recipients by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var message by remember { mutableStateOf(ListStore.loadMessage(context)) }
-    var delayMs by remember { mutableStateOf(ListStore.loadDelay(context)) }
 
     var newNumber by remember { mutableStateOf("") }
     var showContacts by remember { mutableStateOf(false) }
@@ -82,7 +80,6 @@ fun SmsApp(askPermissions: () -> Unit) {
     var showHistory by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf<List<HistoryItem>>(emptyList()) }
 
-    // بارگذاری نام مخاطبین برای شماره‌های ذخیره‌شده قبلی
     LaunchedEffect(Unit) {
         val savedNumbers = ListStore.loadNumbers(context)
         if (savedNumbers.isNotEmpty() && recipients.isEmpty()) {
@@ -90,7 +87,10 @@ fun SmsApp(askPermissions: () -> Unit) {
                 ContactsHelper.loadContacts(context)
             }
             contacts = allContacts
-            val map = allContacts.associateBy({ ContactsHelper.normalizeNumber(it.number) }, { it.name })
+            val map = allContacts.associateBy(
+                { ContactsHelper.normalizeNumber(it.number) },
+                { it.name }
+            )
             recipients = savedNumbers.map { num ->
                 val n = ContactsHelper.normalizeNumber(num)
                 n to (map[n] ?: "")
@@ -98,18 +98,13 @@ fun SmsApp(askPermissions: () -> Unit) {
         }
     }
 
-    LaunchedEffect(recipients, message, delayMs) {
-        ListStore.save(context, recipients.map { it.first }, message, delayMs)
+    LaunchedEffect(recipients, message) {
+        ListStore.save(context, recipients.map { it.first }, message, 0L)
     }
 
     fun hasSms(): Boolean = ContextCompat.checkSelfPermission(
         context, Manifest.permission.SEND_SMS
     ) == PackageManager.PERMISSION_GRANTED
-
-    fun displayLabel(pair: Pair<String, String>): String {
-        return if (pair.second.isBlank() || pair.second == "بدون نام") pair.first
-        else "${pair.second} (${pair.first})"
-    }
 
     Scaffold(
         topBar = {
@@ -166,7 +161,9 @@ fun SmsApp(askPermissions: () -> Unit) {
                 IconButton(onClick = {
                     val n = ContactsHelper.normalizeNumber(newNumber)
                     if (n.length >= 10 && recipients.none { it.first == n }) {
-                        val match = contacts.firstOrNull { ContactsHelper.normalizeNumber(it.number) == n }
+                        val match = contacts.firstOrNull {
+                            ContactsHelper.normalizeNumber(it.number) == n
+                        }
                         recipients = recipients + (n to (match?.name ?: ""))
                         newNumber = ""
                     } else {
@@ -192,8 +189,11 @@ fun SmsApp(askPermissions: () -> Unit) {
                                 if (pair.second.isNotBlank() && pair.second != "بدون نام") {
                                     Text(pair.second, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                                 }
-                                Text(pair.first, fontSize = if (pair.second.isNotBlank()) 12.sp else 14.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    pair.first,
+                                    fontSize = if (pair.second.isNotBlank()) 12.sp else 14.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                             IconButton(
                                 onClick = { recipients = recipients - pair },
@@ -221,14 +221,6 @@ fun SmsApp(askPermissions: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            Text("تأخیر بین پیام‌ها: ${delayMs / 1000} ثانیه", fontWeight = FontWeight.Bold)
-            Slider(
-                value = delayMs.toFloat(),
-                onValueChange = { delayMs = it.toLong() },
-                valueRange = 500f..10000f,
-                steps = 9
-            )
-
             Button(
                 onClick = {
                     if (!hasSms()) {
@@ -251,7 +243,6 @@ fun SmsApp(askPermissions: () -> Unit) {
                     SmsSender(context).sendAll(
                         numbers = recipients,
                         message = message,
-                        delayMs = delayMs,
                         onProgress = { idx, total, res ->
                             scope.launch {
                                 progress = idx to total
@@ -306,8 +297,11 @@ fun SmsApp(askPermissions: () -> Unit) {
                 ) {
                     if (sentNames.isNotEmpty()) {
                         item {
-                            Text("موفق (${sentNames.size}):", fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                "موفق (${sentNames.size}):",
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                         items(sentNames) { name ->
                             Text("✓ $name", fontSize = 13.sp)
@@ -316,8 +310,11 @@ fun SmsApp(askPermissions: () -> Unit) {
                     if (failedNames.isNotEmpty()) {
                         item {
                             Spacer(Modifier.height(8.dp))
-                            Text("ناموفق (${failedNames.size}):", fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.error)
+                            Text(
+                                "ناموفق (${failedNames.size}):",
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error
+                            )
                         }
                         items(failedNames) { name ->
                             Text("✗ $name", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
@@ -328,7 +325,6 @@ fun SmsApp(askPermissions: () -> Unit) {
         }
     }
 
-    // دیالوگ انتخاب مخاطبین
     if (showContacts) {
         val filtered = contacts.filter {
             contactSearch.isBlank() ||
@@ -387,7 +383,6 @@ fun SmsApp(askPermissions: () -> Unit) {
         )
     }
 
-    // دیالوگ تاریخچه
     if (showHistory) {
         AlertDialog(
             onDismissRequest = { showHistory = false },
@@ -396,22 +391,31 @@ fun SmsApp(askPermissions: () -> Unit) {
                 if (history.isEmpty()) {
                     Text("هنوز پیامی ارسال نشده.")
                 } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 500.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 500.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                         items(history) { h ->
                             Column {
                                 Text(h.date, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                Text(h.message.take(80) + if (h.message.length > 80) "..." else "",
-                                    fontSize = 12.sp)
-                                Text("موفق: ${h.sentNames.size} | ناموفق: ${h.failedNames.size}",
-                                    fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                Text(
+                                    h.message.take(80) + if (h.message.length > 80) "..." else "",
+                                    fontSize = 12.sp
+                                )
+                                Text(
+                                    "موفق: ${h.sentNames.size} | ناموفق: ${h.failedNames.size}",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
                                 if (h.sentNames.isNotEmpty()) {
-                                    Text("✓ " + h.sentNames.joinToString("، "),
-                                        fontSize = 11.sp)
+                                    Text("✓ " + h.sentNames.joinToString("، "), fontSize = 11.sp)
                                 }
                                 if (h.failedNames.isNotEmpty()) {
-                                    Text("✗ " + h.failedNames.joinToString("، "),
-                                        fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                                    Text(
+                                        "✗ " + h.failedNames.joinToString("، "),
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
                                 }
                                 HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
                             }
