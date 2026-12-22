@@ -9,9 +9,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
 fun SmsApp(askPermissions: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
 
     var recipients by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var message by remember { mutableStateOf(ListStore.loadMessage(context)) }
@@ -75,12 +76,25 @@ fun SmsApp(askPermissions: () -> Unit) {
     var progress by remember { mutableStateOf(0 to 0) }
     var sentNames by remember { mutableStateOf<List<String>>(emptyList()) }
     var failedNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    var failedNumbers by remember { mutableStateOf<List<String>>(emptyList()) }
     var lastStatus by remember { mutableStateOf("") }
 
     var showHistory by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf<List<HistoryItem>>(emptyList()) }
 
+    // درخواست مجوز به محض باز شدن برنامه
     LaunchedEffect(Unit) {
+        val hasSms = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.SEND_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasContacts = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (!hasSms || !hasContacts) {
+            askPermissions()
+        }
+
         val savedNumbers = ListStore.loadNumbers(context)
         if (savedNumbers.isNotEmpty() && recipients.isEmpty()) {
             val allContacts = withContext(Dispatchers.IO) {
@@ -106,10 +120,61 @@ fun SmsApp(askPermissions: () -> Unit) {
         context, Manifest.permission.SEND_SMS
     ) == PackageManager.PERMISSION_GRANTED
 
+    fun runSend(list: List<Pair<String, String>>, msg: String) {
+        if (!hasSms()) {
+            askPermissions()
+            Toast.makeText(context, "ابتدا مجوز پیامک را بدهید", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (list.isEmpty()) {
+            Toast.makeText(context, "شماره‌ای وارد نشده", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (msg.isBlank()) {
+            Toast.makeText(context, "متن پیام خالی است", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        sending = true
+        progress = 0 to list.size
+        sentNames = emptyList(); failedNames = emptyList(); failedNumbers = emptyList()
+        lastStatus = ""
+
+        SmsSender(context).sendAll(
+            numbers = list,
+            message = msg,
+            onProgress = { idx, total ->
+                scope.launch {
+                    progress = idx to total
+                }
+            },
+            onDone = { sNames, fNames, fNumbers ->
+                scope.launch {
+                    sending = false
+                    sentNames = sNames
+                    failedNames = fNames
+                    failedNumbers = fNumbers
+                    lastStatus = "پایان: موفق ${sNames.size} / ناموفق ${fNames.size}"
+                    HistoryStore.save(
+                        context,
+                        HistoryItem(
+                            id = System.currentTimeMillis(),
+                            date = HistoryStore.toPersianDate(Date()),
+                            message = msg,
+                            sentNames = sNames,
+                            failedNames = fNames,
+                            failedNumbers = fNumbers
+                        )
+                    )
+                }
+            }
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("دعوت به قرآن خوانی میلاجرد", fontSize = 16.sp) },
+                title = { Text("دعوت به قرآن خوانی میلاجرد", fontSize = 15.sp) },
                 actions = {
                     IconButton(onClick = {
                         history = HistoryStore.load(context)
@@ -125,6 +190,7 @@ fun SmsApp(askPermissions: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .verticalScroll(scrollState)
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -137,6 +203,13 @@ fun SmsApp(askPermissions: () -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = {
                         scope.launch {
+                            if (ContextCompat.checkSelfPermission(
+                                    context, Manifest.permission.READ_CONTACTS
+                                ) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                askPermissions()
+                                return@launch
+                            }
                             contacts = withContext(Dispatchers.IO) {
                                 ContactsHelper.loadContacts(context)
                             }
@@ -172,35 +245,26 @@ fun SmsApp(askPermissions: () -> Unit) {
                 }) { Icon(Icons.Default.Add, "افزودن") }
             }
 
-            if (recipients.isNotEmpty()) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 160.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+            recipients.forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    items(recipients) { pair ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column {
-                                if (pair.second.isNotBlank() && pair.second != "بدون نام") {
-                                    Text(pair.second, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                }
-                                Text(
-                                    pair.first,
-                                    fontSize = if (pair.second.isNotBlank()) 12.sp else 14.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            IconButton(
-                                onClick = { recipients = recipients - pair },
-                                modifier = Modifier.size(28.dp)
-                            ) { Icon(Icons.Default.Delete, "حذف") }
+                    Column {
+                        if (pair.second.isNotBlank() && pair.second != "بدون نام") {
+                            Text(pair.second, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                         }
+                        Text(
+                            pair.first,
+                            fontSize = if (pair.second.isNotBlank()) 12.sp else 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
+                    IconButton(
+                        onClick = { recipients = recipients - pair },
+                        modifier = Modifier.size(28.dp)
+                    ) { Icon(Icons.Default.Delete, "حذف") }
                 }
             }
 
@@ -222,52 +286,7 @@ fun SmsApp(askPermissions: () -> Unit) {
             )
 
             Button(
-                onClick = {
-                    if (!hasSms()) {
-                        askPermissions()
-                        return@Button
-                    }
-                    if (recipients.isEmpty()) {
-                        Toast.makeText(context, "شماره‌ای وارد نشده", Toast.LENGTH_SHORT).show()
-                        return@Button
-                    }
-                    if (message.isBlank()) {
-                        Toast.makeText(context, "متن پیام خالی است", Toast.LENGTH_SHORT).show()
-                        return@Button
-                    }
-
-                    sending = true
-                    progress = 0 to recipients.size
-                    sentNames = emptyList(); failedNames = emptyList(); lastStatus = ""
-
-                    SmsSender(context).sendAll(
-                        numbers = recipients,
-                        message = message,
-                        onProgress = { idx, total, res ->
-                            scope.launch {
-                                progress = idx to total
-                                lastStatus = if (res.success) "✓ ${res.displayName}" else "✗ ${res.displayName}"
-                            }
-                        },
-                        onDone = { sNames, fNames ->
-                            scope.launch {
-                                sending = false
-                                sentNames = sNames
-                                failedNames = fNames
-                                lastStatus = "پایان: موفق ${sNames.size} / ناموفق ${fNames.size}"
-                                HistoryStore.save(
-                                    context,
-                                    HistoryItem(
-                                        date = HistoryStore.toPersianDate(Date()),
-                                        message = message,
-                                        sentNames = sNames,
-                                        failedNames = fNames
-                                    )
-                                )
-                            }
-                        }
-                    )
-                },
+                onClick = { runSend(recipients, message) },
                 enabled = !sending,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -288,43 +307,48 @@ fun SmsApp(askPermissions: () -> Unit) {
                 Text(lastStatus, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
             }
 
-            if (!sending && (sentNames.isNotEmpty() || failedNames.isNotEmpty())) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (sentNames.isNotEmpty()) {
-                        item {
-                            Text(
-                                "موفق (${sentNames.size}):",
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        items(sentNames) { name ->
-                            Text("✓ $name", fontSize = 13.sp)
-                        }
-                    }
-                    if (failedNames.isNotEmpty()) {
-                        item {
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                "ناموفق (${failedNames.size}):",
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        }
-                        items(failedNames) { name ->
-                            Text("✗ $name", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
-                        }
-                    }
+            if (!sending && sentNames.isNotEmpty()) {
+                Text(
+                    "موفق (${sentNames.size}):",
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                sentNames.forEach { name ->
+                    Text("✓ $name", fontSize = 13.sp)
                 }
             }
+
+            if (!sending && failedNames.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "ناموفق (${failedNames.size}):",
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    TextButton(onClick = {
+                        val retryList = failedNumbers.mapNotNull { num ->
+                            val name = failedNames.getOrNull(failedNumbers.indexOf(num)) ?: num
+                            num to name
+                        }
+                        if (retryList.isNotEmpty()) {
+                            runSend(retryList, message)
+                        }
+                    }) { Text("تلاش دوباره") }
+                }
+                failedNames.forEach { name ->
+                    Text("✗ $name", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+                }
+            }
+
+            Spacer(Modifier.height(24.dp))
         }
     }
 
+    // دیالوگ انتخاب مخاطب
     if (showContacts) {
         val filtered = contacts.filter {
             contactSearch.isBlank() ||
@@ -383,6 +407,7 @@ fun SmsApp(askPermissions: () -> Unit) {
         )
     }
 
+    // دیالوگ تاریخچه
     if (showHistory) {
         AlertDialog(
             onDismissRequest = { showHistory = false },
@@ -395,29 +420,39 @@ fun SmsApp(askPermissions: () -> Unit) {
                         modifier = Modifier.heightIn(max = 500.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(history) { h ->
-                            Column {
-                                Text(h.date, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                Text(
-                                    h.message.take(80) + if (h.message.length > 80) "..." else "",
-                                    fontSize = 12.sp
-                                )
-                                Text(
-                                    "موفق: ${h.sentNames.size} | ناموفق: ${h.failedNames.size}",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                if (h.sentNames.isNotEmpty()) {
-                                    Text("✓ " + h.sentNames.joinToString("، "), fontSize = 11.sp)
-                                }
-                                if (h.failedNames.isNotEmpty()) {
+                        items(history, key = { it.id }) { h ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(h.date, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                     Text(
-                                        "✗ " + h.failedNames.joinToString("، "),
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.error
+                                        h.message.take(80) + if (h.message.length > 80) "..." else "",
+                                        fontSize = 12.sp
                                     )
+                                    Text(
+                                        "موفق: ${h.sentNames.size} | ناموفق: ${h.failedNames.size}",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    if (h.sentNames.isNotEmpty()) {
+                                        Text("✓ " + h.sentNames.joinToString("، "), fontSize = 11.sp)
+                                    }
+                                    if (h.failedNames.isNotEmpty()) {
+                                        Text(
+                                            "✗ " + h.failedNames.joinToString("، "),
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
                                 }
-                                HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
+                                IconButton(onClick = {
+                                    HistoryStore.delete(context, h.id)
+                                    history = HistoryStore.load(context)
+                                }) {
+                                    Icon(Icons.Default.Delete, "حذف", tint = MaterialTheme.colorScheme.error)
+                                }
                             }
                         }
                     }
@@ -425,6 +460,16 @@ fun SmsApp(askPermissions: () -> Unit) {
             },
             confirmButton = {
                 TextButton(onClick = { showHistory = false }) { Text("بستن") }
+            },
+            dismissButton = {
+                if (history.isNotEmpty()) {
+                    TextButton(onClick = {
+                        HistoryStore.clearAll(context)
+                        history = emptyList()
+                    }) {
+                        Text("پاک کردن همه", color = MaterialTheme.colorScheme.error)
+                    }
+                }
             }
         )
     }
